@@ -14,7 +14,7 @@ MAX_REQUESTS_PER_MINUTE = 12         # Spread across 3 keys = ~4 RPM per project
 MAX_REQUESTS_PER_DAY = 900           # Safe ceiling below ~1,500 combined RPD
 MIN_SECONDS_BETWEEN_USER_CALLS = 10  # Prevents accidental double-click bursts
 MAX_INPUT_CHARS = 14_000             # ~3,500 tokens: prevents TPM 429 spikes
-MAX_OUTPUT_TOKENS = 1_600            # Keeps responses crisp and fast
+MAX_OUTPUT_TOKENS = 1_600            # Default ceiling for standard chat/synthesis
 KEY_429_COOLDOWN_SECONDS = 65        # Cooldown before retrying an RPM-limited key
 
 
@@ -37,6 +37,7 @@ def _load_api_keys() -> list[str]:
     for name in (
         "GEMINI_API_KEYS",
         "GEMINI_API_KEY",
+        "GEMINI_API_KEY_1",
         "GEMINI_API_KEY_2",
         "GEMINI_API_KEY_3",
     ):
@@ -105,7 +106,7 @@ class AIClient:
         if key_idx not in self._clients:
             self._clients[key_idx] = genai.Client(
                 api_key=self.api_keys[key_idx],
-                http_options=types.HttpOptions(timeout=25_000),
+                http_options=types.HttpOptions(timeout=30_000),
             )
         return self._clients[key_idx]
 
@@ -311,14 +312,16 @@ class AIClient:
         system_instruction: str = None,
         max_retries: int = 2,
         bypass_user_cooldown: bool = False,
+        max_output_tokens: int | None = None,
     ) -> str:
         """Cache-checks, spreads load round-robin across keys, and fails over automatically."""
         safe_contents = self._sanitize_contents(contents)
+        effective_max_tokens = max_output_tokens if max_output_tokens and max_output_tokens > 0 else MAX_OUTPUT_TOKENS
 
         # 0-API-cost cache check for identical text prompts
         cache_key = None
         if isinstance(safe_contents, str):
-            raw_sig = f"{system_instruction or ''}||{safe_contents}"
+            raw_sig = f"{system_instruction or ''}||{effective_max_tokens}||{safe_contents}"
             cache_key = hashlib.sha256(raw_sig.encode("utf-8")).hexdigest()
             limiter = _get_global_rate_limiter()
             with limiter["lock"]:
@@ -335,7 +338,7 @@ class AIClient:
 
         config = types.GenerateContentConfig(
             system_instruction=system_instruction,
-            max_output_tokens=MAX_OUTPUT_TOKENS,
+            max_output_tokens=effective_max_tokens,
         )
 
         limiter = _get_global_rate_limiter()
@@ -358,7 +361,6 @@ class AIClient:
                         )
                         result_text = response.text or "⚠️ Empty response returned from model."
                         with limiter["lock"]:
-                            # Round-robin advance so load spreads evenly across all healthy keys
                             n = len(self.api_keys)
                             if n > 1:
                                 for step in range(1, n + 1):
@@ -403,11 +405,13 @@ class AIClient:
         prompt: str,
         system_instruction: str = None,
         bypass_user_cooldown: bool = False,
+        max_output_tokens: int | None = None,
     ) -> str:
         return self._generate_with_retry(
             contents=prompt,
             system_instruction=system_instruction,
             bypass_user_cooldown=bypass_user_cooldown,
+            max_output_tokens=max_output_tokens,
         )
 
     def ask_with_image(
@@ -416,9 +420,11 @@ class AIClient:
         image: Image.Image,
         system_instruction: str = None,
         bypass_user_cooldown: bool = False,
+        max_output_tokens: int | None = None,
     ) -> str:
         return self._generate_with_retry(
             contents=[image, prompt],
             system_instruction=system_instruction,
             bypass_user_cooldown=bypass_user_cooldown,
+            max_output_tokens=max_output_tokens,
         )

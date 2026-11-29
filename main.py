@@ -19,6 +19,16 @@ st.set_page_config(
 )
 
 
+def _render_sidebar_quota_guard():
+    """Import and render live multi-key & quota telemetry safely in the sidebar."""
+    try:
+        from ui.quota_banner import render_sidebar_quota_status
+
+        render_sidebar_quota_status()
+    except Exception as exc:
+        st.caption(f"⚠️ Quota guard unavailable: {exc}")
+
+
 def _render_sidebar_cheat_sheet(location_key: str = "sidebar"):
     """Import and render cheat-sheet export safely after page config."""
     try:
@@ -130,6 +140,9 @@ with st.sidebar:
             "🖼️ Screenshot Analysis",
         ],
     )
+
+    st.markdown("---")
+    _render_sidebar_quota_guard()
 
     st.markdown("---")
     _render_sidebar_cheat_sheet(location_key="sidebar")
